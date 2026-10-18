@@ -41,6 +41,8 @@ yarn-error.log*
 .history/
 .roo/mcp.json
 tmp/
+# Local operational plans, measurements and personal run data
+/current/
 .codex/
 .playwright-cli/
 ai-ref/nextjs-llms-full.txt

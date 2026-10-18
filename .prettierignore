@@ -6,6 +6,7 @@ coverage
 **/next-env.d.ts
 apps/*/src/generated/**
 packages/*/src/generated/**
+**/models/*.bin
 .playwright-cli
 **/.output/**
 package-lock.json

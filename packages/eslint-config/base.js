@@ -31,6 +31,11 @@ export const config = [
     },
   },
   {
-    ignores: ["dist/**", "apps/*/src/generated/**"],
+    ignores: [
+      "dist/**",
+      "apps/*/src/generated/**",
+      "**/.next/**",
+      "**/.output/**",
+    ],
   },
 ]
