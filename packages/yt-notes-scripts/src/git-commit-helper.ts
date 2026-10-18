@@ -69,6 +69,7 @@ export async function commitFile(
   vaultRoot: string,
   relPath: string,
   message: string,
+  assertOwnership?: () => void,
 ): Promise<CommitResult> {
   try {
     const absPath = join(vaultRoot, relPath)
@@ -84,6 +85,7 @@ export async function commitFile(
     if (status.stdout.trim() === "")
       return { committed: false, reason: "no changes" }
 
+    assertOwnership?.()
     const add = await runGit(["add", "--", absPath], vaultRoot)
     if (add.exitCode !== 0)
       return {
@@ -91,6 +93,7 @@ export async function commitFile(
         reason: `git add exit ${add.exitCode}: ${add.stderr.slice(0, 200)}`,
       }
 
+    assertOwnership?.()
     const commit = await runGit(
       ["commit", "-m", message, "--", absPath],
       vaultRoot,
@@ -122,6 +125,7 @@ export async function commitAllInVault(
   vaultRoot: string,
   message: string,
   pathSpec: string,
+  assertOwnership?: () => void,
 ): Promise<CommitResult> {
   try {
     const status = await runGit(
@@ -136,6 +140,7 @@ export async function commitAllInVault(
     if (status.stdout.trim() === "")
       return { committed: false, reason: "no changes" }
 
+    assertOwnership?.()
     const add = await runGit(["add", "--", pathSpec], vaultRoot)
     if (add.exitCode !== 0)
       return {
@@ -143,6 +148,7 @@ export async function commitAllInVault(
         reason: `git add exit ${add.exitCode}: ${add.stderr.slice(0, 200)}`,
       }
 
+    assertOwnership?.()
     const commit = await runGit(
       ["commit", "-m", message, "--", pathSpec],
       vaultRoot,

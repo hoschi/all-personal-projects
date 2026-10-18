@@ -758,6 +758,192 @@ describe("enrichVideoBackground", () => {
       rmSync(tmp, { recursive: true, force: true })
     }
   })
+
+  test("optimized mode records a failed vault commit instead of marking the video ok", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "enrich-strict-commit-"))
+    try {
+      const absPath = join(tmp, "stub.md")
+      await fsWriteFile(absPath, "---\ntitle: Original\n---\n\nOriginal body\n")
+      const prisma = makeMockPrismaWithTranscript({
+        youtubeId: "strict-id",
+        auditStatus: "critical_ok",
+        auditedMd: "audited",
+      })
+      const phases: string[] = []
+      const result = await enrichVideoBackground({
+        prisma,
+        youtubeId: "strict-id",
+        classification: "arbeit",
+        runId: "strict-run",
+        strictVaultCommits: true,
+        vaultWrite: async (phase, operation) => {
+          phases.push(phase)
+          return operation()
+        },
+        stubPath: async () => ({
+          name: "fixture",
+          absPath,
+          vaultRoot: tmp,
+          relPath: "stub.md",
+        }),
+      })
+      expect(result.status).toBe("error_stub_write")
+      expect(phases).toEqual(["finalize"])
+      expect(prisma.transcript.update).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            auditStatus: "error_stub_write",
+            auditError: expect.stringContaining("Vault commit failed"),
+          }),
+        }),
+      )
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+test("optimized policy wraps both mutation phases while model calls run outside", async () => {
+  resetPassMocks()
+  let writing = false
+  const phases: string[] = []
+  ;(runPass1Extended as MockFn).mockImplementation(async () => {
+    expect(writing).toBe(false)
+    return { auditedMd: "audited", namedEntities: [] }
+  })
+  ;(runPass5 as MockFn).mockImplementation(async () => {
+    expect(writing).toBe(false)
+    return "## Worum es geht\nSummary"
+  })
+  const result = await enrichVideo({
+    prisma: makeMockPrisma(makeMockVideo()),
+    youtubeId: "policy-id",
+    classification: "arbeit",
+    runId: "policy-run",
+    stubPath: async () => null,
+    vaultWrite: async (phase, operation) => {
+      expect(writing).toBe(false)
+      writing = true
+      phases.push(phase)
+      try {
+        return await operation()
+      } finally {
+        writing = false
+      }
+    },
+  })
+  expect(result.status).toBe("ok")
+  expect(phases).toEqual(["migration", "finalize"])
+})
+
+test("optimized mode persists and propagates unexpected programmer errors", async () => {
+  resetPassMocks()
+  ;(runPass1Extended as MockFn).mockRejectedValue(
+    new TypeError("invalid processing state"),
+  )
+  const prisma = makeMockPrisma(makeMockVideo())
+  await expect(
+    enrichVideo({
+      prisma,
+      youtubeId: "unexpected-id",
+      classification: "arbeit",
+      runId: "unexpected-run",
+      stubPath: async () => null,
+      failOnUnexpectedError: true,
+    }),
+  ).rejects.toThrow("invalid processing state")
+  expect(prisma.transcript.update).toHaveBeenCalledWith(
+    expect.objectContaining({
+      data: expect.objectContaining({ auditStatus: "error_pass1" }),
+    }),
+  )
+})
+
+test("optimized mode treats model transport failures as persisted video errors", async () => {
+  resetPassMocks()
+  ;(runPass1Extended as MockFn).mockRejectedValue(new Error("429 rate limit"))
+  const result = await enrichVideo({
+    prisma: makeMockPrisma(makeMockVideo()),
+    youtubeId: "rate-id",
+    classification: "arbeit",
+    runId: "rate-run",
+    stubPath: async () => null,
+    failOnUnexpectedError: true,
+  })
+  expect(result.status).toBe("error_pass1")
+})
+
+test("optimized mode persists both sibling failures and propagates the unexpected one", async () => {
+  resetPassMocks()
+  ;(runPass3 as MockFn).mockRejectedValue(new Error("transport failed"))
+  ;(runPass4 as MockFn).mockRejectedValue(new TypeError("broken sibling"))
+  const prisma = makeMockPrisma(makeMockVideo())
+  await expect(
+    enrichVideo({
+      prisma,
+      youtubeId: "sibling-id",
+      classification: "arbeit",
+      runId: "sibling-run",
+      stubPath: async () => null,
+      failOnUnexpectedError: true,
+    }),
+  ).rejects.toThrow("broken sibling")
+  expect(prisma.transcript.update).toHaveBeenCalledWith(
+    expect.objectContaining({
+      data: expect.objectContaining({
+        auditError: expect.stringContaining("transport failed"),
+      }),
+    }),
+  )
+  expect(prisma.transcript.update).toHaveBeenCalledWith(
+    expect.objectContaining({
+      data: expect.objectContaining({
+        auditError: expect.stringContaining("broken sibling"),
+      }),
+    }),
+  )
+})
+
+test("ownership lost during final lookup prevents the actual stub mutation", async () => {
+  resetPassMocks()
+  const tmp = mkdtempSync(join(tmpdir(), "enrich-owner-loss-"))
+  try {
+    const absPath = join(tmp, "stub.md")
+    const original = "---\ntitle: Original\n---\n\nOriginal body\n"
+    await fsWriteFile(absPath, original)
+    let calls = 0
+    let lost = false
+    const prisma = makeMockPrisma(makeMockVideo())
+    await expect(
+      enrichVideoBackground({
+        prisma,
+        youtubeId: "owner-id",
+        classification: "arbeit",
+        runId: "owner-run",
+        failOnUnexpectedError: true,
+        assertVaultOwnership: () => {
+          if (lost) throw new Error("ownership lost")
+        },
+        stubPath: async () => {
+          if (++calls === 2) lost = true
+          return {
+            name: "fixture",
+            vaultRoot: tmp,
+            absPath,
+            relPath: "stub.md",
+          }
+        },
+      }),
+    ).rejects.toThrow("ownership lost")
+    expect(await fsReadFile(absPath, "utf-8")).toBe(original)
+    expect(prisma.transcript.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ auditStatus: "error_stub_write" }),
+      }),
+    )
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
 })
 
 describe("enrichVideo (Public-API-Wrapper bleibt kompatibel)", () => {

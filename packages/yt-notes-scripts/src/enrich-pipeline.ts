@@ -21,6 +21,7 @@ import {
   assembleEnrichedBody,
 } from "./stub-md-updater"
 import { commitFile } from "./git-commit-helper"
+import { drainPair } from "./backlog-queue"
 import { linkifyTimestamps } from "./utils/yt-marker"
 import {
   formatRetryHint,
@@ -91,6 +92,64 @@ export interface EnrichVideoOptions {
   runId: string
   stubPath: (youtubeId: string) => Promise<StubLocation | null> // injizierbar für Tests
   bypassClassificationCheck?: boolean
+  /** Opt-in policy supplied only by the parallel backlog entry point. */
+  vaultWrite?: <T>(
+    phase: "migration" | "finalize",
+    operation: () => Promise<T>,
+  ) => Promise<T>
+  strictVaultCommits?: boolean
+  failOnUnexpectedError?: boolean
+  assertVaultOwnership?: () => void
+}
+
+class ModelPassError extends Error {}
+class VaultCommitError extends Error {}
+
+function isExpectedError(error: unknown): boolean {
+  if (error instanceof AggregateError)
+    return error.errors.every(isExpectedError)
+  if (error instanceof ModelPassError || error instanceof VaultCommitError)
+    return true
+  if (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    /^E[A-Z]+$/.test(error.code)
+  )
+    return true
+  return false
+}
+
+function rethrowUnexpected(opts: EnrichVideoOptions, error: unknown): void {
+  if (opts.failOnUnexpectedError && !isExpectedError(error)) throw error
+}
+
+async function modelCall<T>(
+  opts: EnrichVideoOptions,
+  operation: () => Promise<T>,
+): Promise<T> {
+  if (!opts.failOnUnexpectedError) return operation()
+  try {
+    return await operation()
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      error instanceof TypeError ||
+      error instanceof ReferenceError ||
+      error instanceof SyntaxError ||
+      error instanceof RangeError
+    )
+      throw error
+    throw new ModelPassError(error.message, { cause: error })
+  }
+}
+
+function withVaultWrite<T>(
+  opts: EnrichVideoOptions,
+  phase: "migration" | "finalize",
+  operation: () => Promise<T>,
+): Promise<T> {
+  return opts.vaultWrite ? opts.vaultWrite(phase, operation) : operation()
 }
 
 export interface CriticalResult {
@@ -138,24 +197,28 @@ export async function enrichVideoCritical(
   // Critical-Phase-Fehler (inkl. Stub-Migration) landen unter error_pass1.
   try {
     // Pass 0 — deterministische Stub-Migration
-    const stub = await stubPath(youtubeId)
-    if (stub) {
+    await withVaultWrite(opts, "migration", async () => {
+      const stub = await stubPath(youtubeId)
+      if (!stub) return
       const md = await readFile(stub.absPath, "utf-8")
       const parsed = parseStub(md)
       const newBody = migrateStubBody(parsed.body)
       if (newBody !== parsed.body) {
         const newMd = `${getRawFrontmatterBlock(md)}\n\n${newBody}`
+        opts.assertVaultOwnership?.()
         await writeFile(stub.absPath, newMd, "utf-8")
       }
-    }
-
-    const pass1 = await runPass1Extended({
-      chapters: video.chapters as unknown as Array<{
-        timestamp: string
-        title: string
-      }> | null,
-      plain: video.transcript!.plain!,
     })
+
+    const pass1 = await modelCall(opts, () =>
+      runPass1Extended({
+        chapters: video.chapters as unknown as Array<{
+          timestamp: string
+          title: string
+        }> | null,
+        plain: video.transcript!.plain!,
+      }),
+    )
     if (!pass1.auditedMd || pass1.auditedMd.trim() === "") {
       await markError(
         prisma,
@@ -173,10 +236,15 @@ export async function enrichVideoCritical(
     pass1.auditedMd = linkifyTimestamps(pass1.auditedMd, youtubeId)
 
     // Pass 3 + Pass 4 parallel
-    const [displayTitle, descriptionShort] = await Promise.all([
+    const pass3 = modelCall(opts, () =>
       runPass3(video.title, video.description ?? "", pass1.auditedMd),
+    )
+    const pass4 = modelCall(opts, () =>
       runPass4(video.description ?? "", pass1.auditedMd),
-    ])
+    )
+    const [displayTitle, descriptionShort] = opts.failOnUnexpectedError
+      ? await drainPair(pass3, pass4)
+      : await Promise.all([pass3, pass4])
 
     // DB-Update — Status critical_ok
     await prisma.transcript.update({
@@ -208,6 +276,7 @@ export async function enrichVideoCritical(
     // fallen unter error_pass1 als Sammelbecken.
     const failureStatus: AuditStatus = "error_pass1"
     await markError(prisma, youtubeId, runId, failureStatus, msg)
+    rethrowUnexpected(opts, e)
     return { skipped: null, status: failureStatus }
   }
 }
@@ -228,7 +297,9 @@ export async function enrichVideoBackground(
   // Pass 2 — ASR-Fix (granularer Fehler-Status)
   let auditedMd = transcript.auditedMd!
   try {
-    const auditedFromPass2 = await runPass2(transcript.auditedMd!)
+    const auditedFromPass2 = await modelCall(opts, () =>
+      runPass2(transcript.auditedMd!),
+    )
     auditedMd = auditedFromPass2 || transcript.auditedMd!
     // Idempotenter Linkify-Repair: falls Pass 2 ASR-„Fixes" auf den
     // Marker-Links angewandt hat, schreiben wir sie hier zurück.
@@ -242,6 +313,7 @@ export async function enrichVideoBackground(
   } catch (e) {
     const msg = e instanceof Error ? (e.stack ?? e.message) : String(e)
     await markError(prisma, youtubeId, runId, "error_pass2", msg)
+    rethrowUnexpected(opts, e)
     return { status: "error_pass2" }
   }
 
@@ -267,6 +339,7 @@ export async function enrichVideoBackground(
         )
       }
     } catch (e) {
+      rethrowUnexpected(opts, e)
       console.log(
         `[enrich ${youtubeId}] Resolver-Setup failed, Pass 5 läuft ohne Validator: ${e instanceof Error ? e.message : String(e)}`,
       )
@@ -281,7 +354,9 @@ export async function enrichVideoBackground(
       // an `## Worum es geht` klebt, wuerde die Sektion sonst in
       // assembleEnrichedBody verlieren.
       pass5Output = stripLinkBackticks(
-        dropPreambleBeforeFirstH2(await runPass5(auditedMd, retryHint, tag)),
+        dropPreambleBeforeFirstH2(
+          await modelCall(opts, () => runPass5(auditedMd, retryHint, tag)),
+        ),
       )
       if (!resolver) break
       const { broken } = validateCrossVaultLinks(pass5Output, resolver)
@@ -302,13 +377,15 @@ export async function enrichVideoBackground(
   } catch (e) {
     const msg = e instanceof Error ? (e.stack ?? e.message) : String(e)
     await markError(prisma, youtubeId, runId, "error_pass5_summary_long", msg)
+    rethrowUnexpected(opts, e)
     return { status: "error_pass5_summary_long" }
   }
 
   // Stub-Update + Vault-Commit
   try {
-    const stub = await stubPath(youtubeId)
-    if (stub) {
+    await withVaultWrite(opts, "finalize", async () => {
+      const stub = await stubPath(youtubeId)
+      if (!stub) return
       const video = await prisma.video.findUniqueOrThrow({
         where: { youtubeId },
       })
@@ -327,25 +404,34 @@ export async function enrichVideoBackground(
       const parsedAfterFm = parseStub(withFm)
       const newBody = assembleEnrichedBody(summaryLong, parsedAfterFm.body)
       const fmRaw = getRawFrontmatterBlock(withFm)
+      opts.assertVaultOwnership?.()
       await writeFile(stub.absPath, `${fmRaw}\n\n${newBody}`, "utf-8")
       const titleForMsg = (video.displayTitle ?? video.title)
         .slice(0, 60)
         .replace(/\n/g, " ")
       const commitMsg = `yt-enrich: ${youtubeId} — ${titleForMsg}`
+      opts.assertVaultOwnership?.()
       const commitResult = await commitFile(
         stub.vaultRoot,
         stub.relPath,
         commitMsg,
+        opts.assertVaultOwnership,
       )
       if (!commitResult.committed) {
+        if (opts.strictVaultCommits && commitResult.reason !== "no changes") {
+          throw new VaultCommitError(
+            `Vault commit failed: ${commitResult.reason ?? "unknown reason"}`,
+          )
+        }
         console.log(
           `[enrich ${youtubeId}] kein Vault-Commit: ${commitResult.reason}`,
         )
       }
-    }
+    })
   } catch (e) {
     const msg = e instanceof Error ? (e.stack ?? e.message) : String(e)
     await markError(prisma, youtubeId, runId, "error_stub_write", msg)
+    rethrowUnexpected(opts, e)
     return { status: "error_stub_write" }
   }
 

@@ -482,3 +482,7 @@ psql -d all_personal_projects_dev -c "
   UPDATE yt.video SET display_title=NULL WHERE youtube_id='<yt-id>';
 "
 ```
+
+## Parallel backlog processing
+
+For the explicit parallel entry point, prerequisites and safe stop/restart procedure, see [Parallel backlog enrichment](docs/parallel-backlog.md). The Nightly remains sequential.
