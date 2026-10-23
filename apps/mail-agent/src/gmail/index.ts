@@ -4,6 +4,7 @@ import { google, type gmail_v1 } from "googleapis"
 import type { BootstrapConfig } from "../config"
 import { prisma } from "../data/prisma"
 import type { ClassifierDecision } from "../ai"
+import { routeHistoryCandidates } from "./history-route"
 
 const AGENT_STATE_ID = "mail-agent-state" as const
 const GMAIL_SCOPES = [
@@ -13,13 +14,6 @@ const GMAIL_SCOPES = [
 const FULL_SYNC_PAGE_SIZE = 5 as const
 const NORMALIZED_MESSAGE_FETCH_BATCH_SIZE = 5 as const
 const GMAIL_TRASH_LABEL_ID = "TRASH" as const
-
-class HistoryQueryLookupError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = "HistoryQueryLookupError"
-  }
-}
 
 type HistoryCandidateMatch = {
   matchedIds: string[]
@@ -50,11 +44,7 @@ export type GmailPollResult = {
   cursorAfter: string | null
   candidateMessageIds: string[]
   normalizedMessages: NormalizedGmailMessage[]
-}
-
-export type ArrivalPollResult = {
-  cursorAfter: string
-  messages: NormalizedGmailMessage[]
+  arrivalMessages: NormalizedGmailMessage[]
 }
 
 export type InboxTrashPlacement = "trashed" | "restored"
@@ -209,22 +199,20 @@ function toIsoDate(value: string | null | undefined): string | null {
   return Number.isNaN(parsed.valueOf()) ? null : parsed.toISOString()
 }
 
-function extractHistoryCandidateMessageIds(
+function extractHistoryEventIds(
   response: gmail_v1.Schema$ListHistoryResponse,
-): string[] {
-  const ids = new Set<string>()
+): {
+  messageAddedIds: string[]
+  labelChangeIds: string[]
+} {
+  const messageAddedIds = new Set<string>()
+  const labelChangeIds = new Set<string>()
 
   response.history?.forEach((historyItem: gmail_v1.Schema$History) => {
-    historyItem.messages?.forEach((message: gmail_v1.Schema$Message) => {
-      if (message.id) {
-        ids.add(message.id)
-      }
-    })
-
     historyItem.messagesAdded?.forEach(
       (entry: gmail_v1.Schema$HistoryMessageAdded) => {
         if (entry.message?.id) {
-          ids.add(entry.message.id)
+          messageAddedIds.add(entry.message.id)
         }
       },
     )
@@ -232,7 +220,7 @@ function extractHistoryCandidateMessageIds(
     historyItem.labelsAdded?.forEach(
       (entry: gmail_v1.Schema$HistoryLabelAdded) => {
         if (entry.message?.id) {
-          ids.add(entry.message.id)
+          labelChangeIds.add(entry.message.id)
         }
       },
     )
@@ -240,13 +228,16 @@ function extractHistoryCandidateMessageIds(
     historyItem.labelsRemoved?.forEach(
       (entry: gmail_v1.Schema$HistoryLabelRemoved) => {
         if (entry.message?.id) {
-          ids.add(entry.message.id)
+          labelChangeIds.add(entry.message.id)
         }
       },
     )
   })
 
-  return [...ids]
+  return {
+    messageAddedIds: [...messageAddedIds],
+    labelChangeIds: [...labelChangeIds],
+  }
 }
 
 async function getRfc822IdFromHistory(
@@ -422,26 +413,6 @@ async function matchHistoryCandidatesByQuery(
   )
 
   return { matchedIds, unresolvedIds, hadLookupGap }
-}
-
-async function filterHistoryCandidatesByQuery(
-  gmailClient: gmail_v1.Gmail,
-  candidateMessageIds: string[],
-  gmailFilterQuery: string,
-  managedLabelIds: Set<string>,
-): Promise<string[]> {
-  const match = await matchHistoryCandidatesByQuery(
-    gmailClient,
-    candidateMessageIds,
-    gmailFilterQuery,
-    managedLabelIds,
-    {
-      includeOnLookupError: true,
-      appendManagedLabelExclusions: true,
-    },
-  )
-
-  return match.matchedIds
 }
 
 async function readStoredCursor(): Promise<string | null> {
@@ -751,6 +722,7 @@ async function runFullSync(
     cursorAfter,
     candidateMessageIds,
     normalizedMessages: sortedNormalizedMessages,
+    arrivalMessages: [],
   }
 }
 
@@ -1042,152 +1014,6 @@ export function createGmailSync(config: BootstrapConfig) {
     return historyId
   }
 
-  async function pollArrivalNotifications(
-    startHistoryId: string,
-  ): Promise<ArrivalPollResult> {
-    const debug = Debug("app:action:pollArrivalNotifications")
-
-    try {
-      const historyPages: gmail_v1.Schema$ListHistoryResponse[] = []
-      let pageToken: string | undefined
-      let cursorAfter = startHistoryId
-
-      do {
-        const historyResponse = await gmailClient.users.history.list({
-          userId: "me",
-          startHistoryId,
-          historyTypes: ["messageAdded"],
-          pageToken,
-        })
-
-        historyPages.push(historyResponse.data)
-        cursorAfter = historyResponse.data.historyId ?? cursorAfter
-        pageToken = historyResponse.data.nextPageToken ?? undefined
-      } while (pageToken)
-
-      const candidateMessageIds = [
-        ...new Set(
-          historyPages.flatMap((page) =>
-            extractHistoryCandidateMessageIds(page),
-          ),
-        ),
-      ]
-
-      if (candidateMessageIds.length === 0) {
-        debug(
-          "Arrival history empty: cursorBefore=%s, cursorAfter=%s",
-          startHistoryId,
-          cursorAfter,
-        )
-
-        return { cursorAfter, messages: [] }
-      }
-
-      const managedLabelIds = await getManagedLabelIdsByPrefix()
-      const aiMatch = await matchHistoryCandidatesByQuery(
-        gmailClient,
-        candidateMessageIds,
-        config.gmailFilterQuery,
-        managedLabelIds,
-        {
-          includeOnLookupError: false,
-          appendManagedLabelExclusions: true,
-        },
-      )
-
-      if (aiMatch.hadLookupGap) {
-        throw new HistoryQueryLookupError(
-          "Arrival AI-query lookup did not finish.",
-        )
-      }
-
-      const skipQuery = config.gmailNotifySkipQuery.trim()
-      let skipMatchedIds: string[] = []
-      let skipUnresolvedIds: string[] = []
-
-      if (skipQuery.length > 0) {
-        const skipMatch = await matchHistoryCandidatesByQuery(
-          gmailClient,
-          candidateMessageIds,
-          skipQuery,
-          managedLabelIds,
-          {
-            includeOnLookupError: false,
-            appendManagedLabelExclusions: false,
-          },
-        )
-
-        if (skipMatch.hadLookupGap) {
-          throw new HistoryQueryLookupError(
-            "Arrival skip-query lookup did not finish.",
-          )
-        }
-
-        skipMatchedIds = skipMatch.matchedIds
-        skipUnresolvedIds = skipMatch.unresolvedIds
-      }
-
-      const excludedIds = new Set<string>([
-        ...aiMatch.matchedIds,
-        ...aiMatch.unresolvedIds,
-        ...skipMatchedIds,
-        ...skipUnresolvedIds,
-      ])
-      const notifyIds = candidateMessageIds.filter(
-        (messageId) => !excludedIds.has(messageId),
-      )
-
-      debug(
-        "Arrival candidates selected: historyCandidates=%d, aiMatches=%d, skipMatches=%d, notify=%d",
-        candidateMessageIds.length,
-        aiMatch.matchedIds.length,
-        skipMatchedIds.length,
-        notifyIds.length,
-      )
-
-      const normalizedMessages: NormalizedGmailMessage[] = []
-
-      for (const messageId of notifyIds) {
-        try {
-          const message = await fetchNormalizedMessage(gmailClient, messageId)
-
-          if (message) {
-            normalizedMessages.push(message)
-          }
-        } catch (error: unknown) {
-          if (isInvalidHistoryError(error)) {
-            debug("Arrival message missing, skipping: messageId=%s", messageId)
-            continue
-          }
-
-          throw error
-        }
-      }
-
-      return {
-        cursorAfter,
-        messages: sortNormalizedMessagesByInternalDate(normalizedMessages),
-      }
-    } catch (error: unknown) {
-      if (
-        error instanceof HistoryQueryLookupError ||
-        !isInvalidHistoryError(error)
-      ) {
-        throw error
-      }
-
-      const cursorAfter = (await readProfileHistoryId()) ?? startHistoryId
-
-      debug(
-        "Arrival history cursor invalid, reseeded to now: cursorBefore=%s, cursorAfter=%s",
-        startHistoryId,
-        cursorAfter,
-      )
-
-      return { cursorAfter, messages: [] }
-    }
-  }
-
   async function toggleInboxTrash(
     gmailMessageId: string,
   ): Promise<InboxTrashPlacement> {
@@ -1220,7 +1046,6 @@ export function createGmailSync(config: BootstrapConfig) {
 
   return {
     readProfileHistoryId,
-    pollArrivalNotifications,
     toggleInboxTrash,
     async poll(): Promise<GmailPollResult> {
       const debug = Debug("app:action:pollGmail")
@@ -1259,17 +1084,34 @@ export function createGmailSync(config: BootstrapConfig) {
           pageToken = historyResponse.data.nextPageToken ?? undefined
         } while (pageToken)
 
-        // Extract candidate message IDs from all pages
-        const candidateMessageIds = new Set(
-          historyPages.flatMap((page) =>
-            extractHistoryCandidateMessageIds(page),
-          ),
-        )
+        const messageAddedIds: string[] = []
+        const labelChangeIds: string[] = []
+        const seenMessageAdded = new Set<string>()
+        const seenLabelChange = new Set<string>()
 
-        const candidateMessageIdsList = [...candidateMessageIds]
+        for (const page of historyPages) {
+          const eventIds = extractHistoryEventIds(page)
 
-        // Only process further if we have candidates
-        if (candidateMessageIdsList.length === 0) {
+          for (const messageId of eventIds.messageAddedIds) {
+            if (!seenMessageAdded.has(messageId)) {
+              seenMessageAdded.add(messageId)
+              messageAddedIds.push(messageId)
+            }
+          }
+
+          for (const messageId of eventIds.labelChangeIds) {
+            if (!seenLabelChange.has(messageId)) {
+              seenLabelChange.add(messageId)
+              labelChangeIds.push(messageId)
+            }
+          }
+        }
+
+        const historyCandidateIds = [
+          ...new Set([...messageAddedIds, ...labelChangeIds]),
+        ]
+
+        if (historyCandidateIds.length === 0) {
           debug(
             "History poll completed: cursorBefore=%s, cursorAfter=%s, no candidates found",
             cursorBefore,
@@ -1282,23 +1124,100 @@ export function createGmailSync(config: BootstrapConfig) {
             mode: "history",
             cursorBefore,
             cursorAfter,
-            candidateMessageIds: candidateMessageIdsList,
+            candidateMessageIds: [],
             normalizedMessages: [],
+            arrivalMessages: [],
           }
         }
 
-        // Filter history candidates by Gmail query
-        const filteredCandidateMessageIds =
-          await filterHistoryCandidatesByQuery(
-            gmailClient,
-            candidateMessageIdsList,
-            config.gmailFilterQuery,
-            managedLabelIds,
+        if (config.filterSettleMs > 0) {
+          debug(
+            "Settling before history filter: candidateCount=%d, settleMs=%d",
+            historyCandidateIds.length,
+            config.filterSettleMs,
           )
+          await new Promise((resolve) =>
+            setTimeout(resolve, config.filterSettleMs),
+          )
+        }
+
+        const aiMatch = await matchHistoryCandidatesByQuery(
+          gmailClient,
+          historyCandidateIds,
+          config.gmailFilterQuery,
+          managedLabelIds,
+          {
+            includeOnLookupError: true,
+            appendManagedLabelExclusions: true,
+          },
+        )
+
+        if (aiMatch.hadLookupGap) {
+          debug(
+            "AI filter lookup gap; deferring cursor advance: cursorBefore=%s, unresolvedCount=%d",
+            cursorBefore,
+            aiMatch.unresolvedIds.length,
+          )
+
+          return {
+            mode: "history",
+            cursorBefore,
+            cursorAfter: cursorBefore,
+            candidateMessageIds: [],
+            normalizedMessages: [],
+            arrivalMessages: [],
+          }
+        }
+
+        const skipQuery = config.gmailNotifySkipQuery.trim()
+        let skipMatchedIds: string[] = []
+        let skipUnresolvedIds: string[] = []
+
+        if (skipQuery.length > 0 && messageAddedIds.length > 0) {
+          const skipMatch = await matchHistoryCandidatesByQuery(
+            gmailClient,
+            messageAddedIds,
+            skipQuery,
+            managedLabelIds,
+            {
+              includeOnLookupError: false,
+              appendManagedLabelExclusions: false,
+            },
+          )
+
+          if (skipMatch.hadLookupGap) {
+            debug(
+              "Skip filter lookup gap; deferring cursor advance: cursorBefore=%s, unresolvedCount=%d",
+              cursorBefore,
+              skipMatch.unresolvedIds.length,
+            )
+
+            return {
+              mode: "history",
+              cursorBefore,
+              cursorAfter: cursorBefore,
+              candidateMessageIds: [],
+              normalizedMessages: [],
+              arrivalMessages: [],
+            }
+          }
+
+          skipMatchedIds = skipMatch.matchedIds
+          skipUnresolvedIds = skipMatch.unresolvedIds
+        }
+
+        const routed = routeHistoryCandidates({
+          messageAddedIds,
+          labelChangeIds,
+          aiMatchedIds: aiMatch.matchedIds,
+          aiUnresolvedIds: aiMatch.unresolvedIds,
+          skipMatchedIds,
+          skipUnresolvedIds,
+        })
 
         const unfilteredNormalizedMessages = await fetchNormalizedMessages(
           gmailClient,
-          filteredCandidateMessageIds,
+          routed.aiIds,
         )
         const normalizedMessages = filterNormalizedMessagesByManagedLabelIds(
           unfilteredNormalizedMessages,
@@ -1307,22 +1226,31 @@ export function createGmailSync(config: BootstrapConfig) {
         const sortedNormalizedMessages =
           sortNormalizedMessagesByInternalDate(normalizedMessages)
 
+        const arrivalRaw = await fetchNormalizedMessages(
+          gmailClient,
+          routed.arrivalIds,
+        )
+        const arrivalMessages = sortNormalizedMessagesByInternalDate(arrivalRaw)
+
         debug(
-          "History poll finished: cursorBefore=%s, cursorAfter=%s, totalHistoryCandidates=%d, filteredCandidates=%d, normalizedMessageCount=%d, skippedManagedCount=%d",
+          "History poll finished: cursorBefore=%s, cursorAfter=%s, messageAdded=%d, labelChange=%d, aiMatches=%d, skipMatches=%d, aiNormalized=%d, arrivalNormalized=%d",
           cursorBefore,
           cursorAfter,
-          candidateMessageIdsList.length,
-          filteredCandidateMessageIds.length,
+          messageAddedIds.length,
+          labelChangeIds.length,
+          aiMatch.matchedIds.length,
+          skipMatchedIds.length,
           sortedNormalizedMessages.length,
-          unfilteredNormalizedMessages.length - normalizedMessages.length,
+          arrivalMessages.length,
         )
 
         return {
           mode: "history",
           cursorBefore,
           cursorAfter,
-          candidateMessageIds: filteredCandidateMessageIds,
+          candidateMessageIds: routed.aiIds,
           normalizedMessages: sortedNormalizedMessages,
+          arrivalMessages,
         }
       } catch (error: unknown) {
         if (!isInvalidHistoryError(error)) {

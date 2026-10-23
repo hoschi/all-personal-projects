@@ -52,12 +52,14 @@ Optional variables:
 
 - `MAIL_AGENT_TELEGRAM_ALLOWED_USER_IDS`
 - `MAIL_AGENT_GMAIL_NOTIFY_SKIP_QUERY`
+- `MAIL_AGENT_FILTER_SETTLE_MS` (default `120000`)
 
 Notes:
 
 - `MAIL_AGENT_GMAIL_FILTER_QUERY` has a default in `.env.base` and can be overridden in `.env`.
-- The query is used for full-sync candidate listing (first run and invalid-history fallback).
-- `MAIL_AGENT_GMAIL_NOTIFY_SKIP_QUERY` is an optional Gmail search. Mail that matches it does not get an arrival notice. Empty means nothing is silenced. `.env.example` and `.env.base` use `-in:inbox`, which silences mail outside the inbox (sent, drafts, spam, trash, archived). Mail that is in the inbox, including `category:social`, still gets an arrival notice unless the skip query names it too, for example `-in:inbox OR category:social OR label:SomeLabel`.
+- The query is used for full-sync candidate listing (first run and invalid-history fallback) and for the single history-mode AI filter pass.
+- `MAIL_AGENT_GMAIL_NOTIFY_SKIP_QUERY` is an optional Gmail search. Mail that matches it does not get an arrival notice. Empty means nothing is silenced. `.env.example` and `.env.base` use `(-in:inbox OR in:spam OR in:trash)`. Gmail search excludes spam/trash unless those labels are named explicitly, so `-in:inbox` alone does **not** silence spam. Mail that remains in the inbox, including `category:social`, still gets an arrival notice unless the skip query names it too, for example `(-in:inbox OR in:spam OR in:trash OR category:social)`.
+- `MAIL_AGENT_FILTER_SETTLE_MS` waits that many milliseconds before running Gmail search filters when a history poll found candidates (search-index settle). Set `0` to disable. Full sync does not settle.
 - AI prompt rule env vars (`MAIL_AGENT_AI_RULES_DELETE`, `MAIL_AGENT_AI_RULES_KEEP`, `MAIL_AGENT_AI_RULES_SUMMARY`, `MAIL_AGENT_AI_RULES_SENDER`) accept `||`-separated bullet entries and are rendered into the system prompt under their respective headings.
 - `MAIL_AGENT_HTTP_HOST` + `MAIL_AGENT_HTTP_PORT` define both:
   - the Bun bind target
@@ -289,14 +291,16 @@ Useful scopes:
 
 ### Gmail sync behavior
 
-- On every process start the stored cursor is cleared so boot always begins with full sync.
+- On every process start the stored cursor is cleared so boot always begins with full sync (AI filter only; no arrival backfill).
 - Resuming `gmail_history_id` across restarts was tried and removed in `cbe0fea` (2026-08-12). A restart replayed the Gmail history backlog: label changes and messages that arrived while the process was down. History mode stays limited to the running process, after the boot full sync has drained.
-- `agent_state.gmail_history_id` stores the mailbox cursor used only after boot full sync finishes.
-- Incremental mode uses `users.history.list(startHistoryId=...)` with pagination until all pages are consumed.
-- Full sync mode uses `users.messages.list` with `MAIL_AGENT_GMAIL_FILTER_QUERY` in small pages (`maxResults=5`), one page per poll cycle.
+- `agent_state.gmail_history_id` stores the mailbox cursor used only after boot full sync finishes. One cursor drives both AI and arrival handling.
+- Incremental mode uses `users.history.list(startHistoryId=...)` with `messageAdded`, `labelAdded`, and `labelRemoved`, paginated until all pages are consumed.
+- When history candidates exist, the poll optionally waits `MAIL_AGENT_FILTER_SETTLE_MS`, then runs **one** AI-filter search and one skip-filter search, then routes: AI matches → classify path; non-AI non-skip `messageAdded` → arrival notice; label-change events never become arrival notices.
+- Full sync mode uses `users.messages.list` with `MAIL_AGENT_GMAIL_FILTER_QUERY` in small pages (`maxResults=5`), one page per poll cycle, and returns no arrival messages.
 - Each full-sync page is processed immediately before the next page is requested.
 - Message detail normalization is fetched in batches to avoid large one-shot requests.
 - After full-sync backlog is drained (no candidates left), the current profile `historyId` is persisted and later poll cycles use history mode.
+- The history cursor advances only after AI processing and arrival sends for that batch succeed.
 
 ### Classification behavior
 
@@ -322,11 +326,10 @@ Useful scopes:
 
 ### Arrival notices for mail outside the AI query
 
-- On process start the arrival cursor is set to the current Gmail `historyId` and kept in memory only. Mail already in the mailbox, and mail that arrived while the process was stopped, is not notified.
-- While the process runs, `users.history.list` with `messageAdded` supplies arrivals after that cursor.
-- A message that matches `MAIL_AGENT_GMAIL_FILTER_QUERY` stays on the AI path. A message that matches `MAIL_AGENT_GMAIL_NOTIFY_SKIP_QUERY` stays silent. Every other arrival gets one Telegram message: inbox icon, sender, subject, and an undo link. No snippet and no AI label.
+- Arrivals share the same history poll as the AI path after boot full sync. Mail already in the mailbox at start, and mail that arrived while the process was stopped, is not notified as arrival (full sync only feeds the AI filter).
+- A `messageAdded` that matches `MAIL_AGENT_GMAIL_FILTER_QUERY` stays on the AI path. A `messageAdded` that matches `MAIL_AGENT_GMAIL_NOTIFY_SKIP_QUERY` stays silent. Every other `messageAdded` gets one Telegram message: inbox icon, sender, subject, and an undo link. No snippet and no AI label.
+- Label-change history events may still feed the AI filter; they never produce an arrival notice.
 - The undo link moves the message to trash. The same link restores it. The Telegram icon switches between 📥 and 🗑️ only while this process still holds the Telegram message id. After a restart the link still moves the message, because trash state is read from Gmail, and the old icon is left unchanged.
-- An invalid arrival cursor is replaced with the current `historyId`. The gap is not backfilled.
 
 ### Telegram notification behavior
 

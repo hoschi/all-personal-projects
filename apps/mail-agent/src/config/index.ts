@@ -22,6 +22,7 @@ const bootstrapEnvSchema = z.object({
   MAIL_AGENT_GMAIL_REFRESH_TOKEN: z.string().trim().min(1),
   MAIL_AGENT_GMAIL_FILTER_QUERY: z.string().trim().min(1),
   MAIL_AGENT_GMAIL_NOTIFY_SKIP_QUERY: z.string().trim().optional(),
+  MAIL_AGENT_FILTER_SETTLE_MS: z.coerce.number().int().nonnegative().optional(),
   MAIL_AGENT_POLL_INTERVAL_MS: z.coerce.number().int().positive(),
   MAIL_AGENT_LABEL_AI_LABEL_PREFIX: z.string().trim().min(1),
   MAIL_AGENT_LABEL_KEEP: z.string().trim().min(1),
@@ -60,6 +61,7 @@ export type BootstrapConfig = {
   gmailRefreshToken: string
   gmailFilterQuery: string
   gmailNotifySkipQuery: string
+  filterSettleMs: number
   labels: {
     aiLabelPrefix: string
     keep: string
@@ -215,6 +217,7 @@ export function createBootstrapConfig(): BootstrapConfig {
     gmailRefreshToken: env.MAIL_AGENT_GMAIL_REFRESH_TOKEN,
     gmailFilterQuery: env.MAIL_AGENT_GMAIL_FILTER_QUERY,
     gmailNotifySkipQuery: env.MAIL_AGENT_GMAIL_NOTIFY_SKIP_QUERY ?? "",
+    filterSettleMs: env.MAIL_AGENT_FILTER_SETTLE_MS ?? 120_000,
     labels: {
       aiLabelPrefix: env.MAIL_AGENT_LABEL_AI_LABEL_PREFIX,
       keep: buildManagedLabelName(
