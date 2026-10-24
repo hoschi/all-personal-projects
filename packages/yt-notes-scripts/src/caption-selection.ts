@@ -1,0 +1,120 @@
+import { z } from "zod"
+import {
+  captionFailure,
+  isTerminalCaptionError,
+  type CaptionError,
+} from "./caption-contract"
+
+const trackSchema = z.object({ url: z.url(), ext: z.string() }).passthrough()
+const tracksSchema = z.record(z.string(), z.array(trackSchema))
+export const captionMetadataSchema = z
+  .object({
+    id: z.string(),
+    subtitles: tracksSchema.default({}),
+    automatic_captions: tracksSchema.default({}),
+  })
+  .passthrough()
+export type CaptionMetadata = z.infer<typeof captionMetadataSchema>
+export interface CaptionSelection {
+  language: "de" | "en"
+  translated: boolean
+  metadata: CaptionMetadata
+}
+
+export function normalizeCaptionLanguage(value: string): string {
+  return value
+    .replace(/-orig$/, "")
+    .split(/[-_]/)[0]!
+    .toLowerCase()
+}
+
+/** Preserve native alternatives; translated plans are reached only after all native attempts fail. */
+export function selectCaptionTracks(
+  metadata: CaptionMetadata,
+): CaptionSelection[] {
+  const plans: CaptionSelection[] = []
+  const seen = new Set<string>()
+  for (const translated of [false, true]) {
+    for (const language of translated
+      ? (["en", "de"] as const)
+      : (["de", "en"] as const)) {
+      let translatedSelected = false
+      for (const field of ["subtitles", "automatic_captions"] as const) {
+        for (const [code, entries] of Object.entries(metadata[field])) {
+          if (
+            normalizeCaptionLanguage(code) !== language ||
+            (translated && translatedSelected)
+          )
+            continue
+          const tracks = entries
+            .filter((entry) => {
+              const target = new URL(entry.url).searchParams.get("tlang")
+              return (
+                (translated ? target !== null : target === null) &&
+                ["vtt", "srt"].includes(entry.ext)
+              )
+            })
+            .toSorted(
+              (a, b) => Number(b.ext === "vtt") - Number(a.ext === "vtt"),
+            )
+          for (const track of tracks) {
+            const key = new URL(track.url)
+            key.searchParams.delete("fmt")
+            if (seen.has(key.toString()) || (translated && translatedSelected))
+              continue
+            seen.add(key.toString())
+            plans.push({
+              language,
+              translated,
+              metadata: {
+                ...metadata,
+                subtitles: field === "subtitles" ? { [language]: [track] } : {},
+                automatic_captions:
+                  field === "automatic_captions" ? { [language]: [track] } : {},
+              },
+            })
+            if (translated) translatedSelected = true
+          }
+        }
+      }
+    }
+  }
+  return plans
+}
+
+export type CaptionAttempt<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: CaptionError }
+
+/** A failed request cannot be erased by a later empty file; usable partial success still wins. */
+export async function tryCaptionSelections<T>(
+  plans: CaptionSelection[],
+  attempt: (
+    plan: CaptionSelection,
+    index: number,
+  ) => Promise<CaptionAttempt<T>>,
+): Promise<CaptionAttempt<T>> {
+  let retryable: CaptionError | undefined
+  let last: CaptionError | undefined
+  for (const [index, plan] of plans.entries()) {
+    const result = await attempt(plan, index)
+    if (result.ok) return result
+    last = result.error
+    if (!isTerminalCaptionError(JSON.stringify(result.error)))
+      retryable ??= result.error
+    if (result.error.code === "rate_limited") return result
+  }
+  return {
+    ok: false,
+    error:
+      retryable ??
+      last ??
+      captionFailure("extractor_error", "No caption track was attempted."),
+  }
+}
+
+/** Do not accept music markers, empty cues or repeated single-word ASR artifacts as speech. */
+export function hasUsableCaptionText(plain: string): boolean {
+  const words = plain.toLowerCase().match(/\p{L}[\p{L}\p{N}'’-]+/gu) ?? []
+  return new Set(words).size >= 3
+}

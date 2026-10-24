@@ -153,6 +153,18 @@ test("shouldSkip skip wenn transcript Upstream-Error", () => {
   expect(shouldSkip(v, "arbeit")).toBe("transcript_error_upstream")
 })
 
+test("a failed transfer without plain text remains upstream failure, not caption absence", () => {
+  const v = makeMockVideo({
+    transcript: {
+      plain: null,
+      error: "unable to download video subtitles",
+      auditStatus: "pending",
+      auditedMd: null,
+    },
+  })
+  expect(shouldSkip(v, "arbeit")).toBe("transcript_error_upstream")
+})
+
 test("shouldSkip Idempotenz: schon ok mit audited_md → skip null = no-op", () => {
   const v = {
     durationSec: 600,

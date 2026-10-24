@@ -19,15 +19,44 @@ import { toTabSnapshot } from "./tab-sync-actions"
 import { findH2Sections } from "@repo/yt-notes-scripts/markdown-parser"
 import { commitFile } from "@repo/yt-notes-scripts/git-commit-helper"
 import { buildStaleClaimWhere } from "@/lib/binding-progress"
+import {
+  parseCaptionError,
+  type CaptionErrorCode,
+} from "@repo/yt-notes-scripts/caption-contract"
+
+const CAPTION_MESSAGES: Record<CaptionErrorCode, string> = {
+  no_captions:
+    "YouTube stellt für dieses Video derzeit keine Untertitel bereit.",
+  unsupported_language:
+    "Untertitel sind vorhanden, aber nicht in einer unterstützten Sprache (Deutsch/Englisch).",
+  insufficient_captions:
+    "Untertitel sind vorhanden, enthalten aber zu wenig erkennbaren Sprachtext für die Verarbeitung.",
+  rate_limited:
+    "YouTube hat den Untertitel-Download vorübergehend begrenzt (429). Bitte später erneut versuchen; die Untertitel gelten nicht als fehlend.",
+  authentication_required:
+    "YouTube verlangt für diese Untertitel eine Anmeldung. Ein angemeldeter Abruf muss separat eingerichtet werden.",
+  unavailable:
+    "Das Video ist für den aktuellen Zugriff nicht verfügbar (z. B. privat, gelöscht oder regional gesperrt).",
+  network_error:
+    "Der Untertitel-Download wurde durch einen Verbindungsfehler unterbrochen. Bitte erneut versuchen.",
+  extractor_error:
+    "Die Untertitel konnten wegen eines Abruffehlers nicht geprüft werden. Das bedeutet nicht, dass keine Untertitel vorhanden sind.",
+  invalid_metadata:
+    "Die Untertitel-Daten konnten nicht verarbeitet werden. Bitte die Download-Konfiguration prüfen lassen.",
+  tool_missing: "Der Untertitel-Dienst ist nicht eingerichtet: yt-dlp fehlt.",
+}
 
 /** Maps yt.transcript.error (from import_youtube_transcript) to a UI message. */
 export function formatMissingTranscriptMessage(
   error: string | null | undefined,
 ): string {
+  const structured = parseCaptionError(error)
+  if (structured) return CAPTION_MESSAGES[structured.code]
   return match(error)
     .with(
       "no subtitles available for languages requested",
-      () => "Für dieses Video sind keine YouTube-Untertitel (de/en) verfügbar.",
+      () =>
+        "Bei der bisherigen Prüfung wurden keine passenden YouTube-Untertitel gefunden. Bitte den Abruf erneut prüfen.",
     )
     .with(
       "unable to download video subtitles",
@@ -162,16 +191,13 @@ export const validateYoutubeUrlFn = createServerFn({ method: "POST" })
     }
 
     // 6. Transcript-Probe
-    if (!video.transcript?.plain) {
+    if (!video.transcript?.plain || video.transcript.error) {
       try {
         debugValidate("transcript missing, probing…")
         await probeAndPersistTranscript(youtubeId)
       } catch (e) {
         debugValidate("transcript probe error: %s", (e as Error).message)
-        return {
-          kind: "error" as const,
-          message: `Untertitel konnten nicht geladen werden: ${(e as Error).message}`,
-        }
+        throw e
       }
     }
 
@@ -185,10 +211,8 @@ export const validateYoutubeUrlFn = createServerFn({ method: "POST" })
       transcript?.error ?? "(none)",
     )
 
-    // import_youtube_transcript exits 0 even when captions are missing and
-    // only writes transcript.error — catch that as an expected UI error here,
-    // otherwise we'd falsely advertise ready_for_enrichment.
-    if (!transcript?.plain) {
+    // Expected download failures are persisted; inspect them even after CLI exit 3.
+    if (!transcript?.plain || transcript.error) {
       debugValidate("=> transcript plain missing after probe")
       return {
         kind: "error" as const,
@@ -285,9 +309,10 @@ async function probeAndPersistTranscript(youtubeId: string): Promise<void> {
       stderr += b.toString()
     })
     proc.on("close", (code) => {
-      if (code === 0) resolve()
+      if (code === 0 || code === 3) resolve()
       else reject(new Error(stderr || `import_youtube_transcript exit ${code}`))
     })
+    proc.on("error", reject)
   })
 }
 

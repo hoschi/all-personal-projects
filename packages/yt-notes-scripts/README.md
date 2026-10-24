@@ -486,3 +486,19 @@ psql -d all_personal_projects_dev -c "
 ## Parallel backlog processing
 
 For the explicit parallel entry point, prerequisites and safe stop/restart procedure, see [Parallel backlog enrichment](docs/parallel-backlog.md). The Nightly remains sequential.
+
+## Caption selection and recovery
+
+Caption imports inspect metadata before downloading. Native manual or ASR tracks in German/English (including regional codes) take precedence over auto-translated aliases. Alternative native tracks are retained. A translation is downloaded only when no native DE/EN track yields usable content, with a 60-second subtitle delay. Files must contain at least three distinct recognizable words; empty cues, music-only output and repeated-word ASR artifacts produce an explicit insufficient-content result.
+
+Failures persist a structured `youtube_caption_error` in `transcript.error`, distinguishing verified absence, unsupported language, insufficient speech, rate limits, authentication, unavailable videos, network errors and extractor/setup failures. Signed URLs are redacted. Only verified terminal outcomes become `transcript_missing`; transient errors remain `transcript_error_upstream`. Recovered missing/upstream records without an audited output return to `pending`; successful existing enrichments and model-failure states are preserved.
+
+The default import includes never-attempted videos and nonterminal failed downloads. `--retry-failed` selects only nonterminal persisted errors; `--recheck-missing` explicitly rechecks all historical missing/upstream/error markers, including terminal results. The classification filter is optional and defaults to all classes for caption retrieval; model enrichment still supports only arbeit.
+
+```bash
+bun run src/import_youtube_transcript.ts --classification arbeit --limit 20
+bun run src/import_youtube_transcript.ts --recheck-missing --report /absolute/private/recheck.jsonl
+bun run src/import_youtube_transcript.ts --ids-file /absolute/private/ids.txt --report /absolute/private/results.jsonl
+```
+
+Fixed-ID files support resumable supervision without repeatedly selecting the same terminal records. `--report` appends one timestamped JSON receipt per attempted video. Exit 0 means the selected batch completed (including verified terminal exclusions); exit 3 indicates upstream/retryable failures, with dispatch stopped for rate limits or setup/network errors. Authentication-required cases are recorded while remaining videos continue. Exit 2 indicates invalid input, database or unexpected runtime failures. Browser-cookie access remains explicitly opt-in.

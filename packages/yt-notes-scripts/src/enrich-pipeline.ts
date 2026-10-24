@@ -3,6 +3,7 @@ import { dirname } from "node:path"
 import { Prisma, PrismaClient } from "./generated/prisma/client"
 import { AuditStatus } from "./generated/prisma/enums"
 import { USER_KB_VAULT_NAME } from "./db"
+import { isTerminalCaptionError } from "./caption-contract"
 import type { Classification } from "./llm-caller"
 import { migrateStubBody } from "./enrich-passes/pass0-stub-migration"
 import {
@@ -71,8 +72,13 @@ export function shouldSkip(
     video.channel?.classification !== classification
   )
     return "skip_classification_mismatch"
-  if (!video.transcript?.plain) return "transcript_missing"
-  if (video.transcript.error) return "transcript_error_upstream"
+  if (
+    video.transcript?.error &&
+    !isTerminalCaptionError(video.transcript.error)
+  )
+    return "transcript_error_upstream"
+  if (!video.transcript?.plain || video.transcript.error)
+    return "transcript_missing"
   // Idempotent: status ok oder critical_ok (Background schon laufend oder done) mit audited_md.
   // error_passN-Stati sind explizit "muss neu" — kein Idempotenz-Skip.
   if (

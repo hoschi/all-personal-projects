@@ -1,0 +1,190 @@
+import { expect, test } from "bun:test"
+import {
+  captionMetadataSchema,
+  selectCaptionTracks,
+  hasUsableCaptionText,
+  tryCaptionSelections,
+} from "./caption-selection"
+import {
+  captionFailure,
+  classifyCaptionFailure,
+  isTerminalCaptionError,
+  parseCaptionError,
+} from "./caption-contract"
+
+const native = {
+  url: "https://www.youtube.com/api/timedtext?lang=en",
+  ext: "vtt",
+}
+const translated = {
+  url: "https://www.youtube.com/api/timedtext?lang=uk&tlang=en",
+  ext: "vtt",
+}
+
+test("a generic English alias containing translations cannot hide the native original", () => {
+  const metadata = captionMetadataSchema.parse({
+    id: "example",
+    automatic_captions: { en: [translated], "en-orig": [native] },
+  })
+  const plans = selectCaptionTracks(metadata)
+  expect(plans).toHaveLength(2)
+  expect(plans[0]?.translated).toBe(false)
+  expect(plans[0]?.metadata.automatic_captions.en).toEqual([native])
+  expect(plans[0]?.metadata.automatic_captions["en-orig"]).toBeUndefined()
+})
+
+test("native success prevents a translated request despite retaining fallback plans", async () => {
+  const plans = selectCaptionTracks(
+    captionMetadataSchema.parse({
+      id: "example",
+      automatic_captions: { en: [translated], "en-orig": [native] },
+    }),
+  )
+  const attempted: boolean[] = []
+  const result = await tryCaptionSelections(plans, async (plan) => {
+    attempted.push(plan.translated)
+    return { ok: true, value: "usable speech" }
+  })
+  expect(result.ok).toBe(true)
+  expect(attempted).toEqual([false])
+})
+
+test("an empty manual track does not suppress a usable automatic original", async () => {
+  const manual = { ...native, url: native.url + "&track=manual" }
+  const plans = selectCaptionTracks(
+    captionMetadataSchema.parse({
+      id: "example",
+      subtitles: { en: [manual] },
+      automatic_captions: { "en-orig": [native] },
+    }),
+  )
+  const result = await tryCaptionSelections(plans, async (_plan, index) =>
+    index === 0
+      ? {
+          ok: false,
+          error: captionFailure("insufficient_captions", "Empty manual cues"),
+        }
+      : { ok: true, value: "usable automatic speech" },
+  )
+  expect(result).toEqual({ ok: true, value: "usable automatic speech" })
+})
+
+test("a translated fallback is tried after all native tracks lack usable content", async () => {
+  const plans = selectCaptionTracks(
+    captionMetadataSchema.parse({
+      id: "example",
+      automatic_captions: { en: [translated], "en-orig": [native] },
+    }),
+  )
+  const result = await tryCaptionSelections(plans, async (plan) =>
+    plan.translated
+      ? { ok: true, value: "usable translated speech" }
+      : {
+          ok: false,
+          error: captionFailure("insufficient_captions", "Empty original cues"),
+        },
+  )
+  expect(result).toEqual({ ok: true, value: "usable translated speech" })
+})
+
+test("a network failure is not erased by a later empty caption file", async () => {
+  const plans = selectCaptionTracks(
+    captionMetadataSchema.parse({
+      id: "example",
+      subtitles: {
+        de: [{ ...native, url: native.url + "&track=de" }],
+        en: [native],
+      },
+    }),
+  )
+  const result = await tryCaptionSelections(plans, async (_plan, index) => ({
+    ok: false,
+    error:
+      index === 0
+        ? captionFailure("network_error", "Interrupted")
+        : captionFailure("insufficient_captions", "Empty"),
+  }))
+  expect(result.ok).toBe(false)
+  if (!result.ok) expect(result.error.code).toBe("network_error")
+})
+
+test("manual regional German captions keep their URL while normalizing the output language", () => {
+  const german = {
+    ...native,
+    url: "https://www.youtube.com/api/timedtext?lang=de-DE",
+  }
+  const plans = selectCaptionTracks(
+    captionMetadataSchema.parse({
+      id: "example",
+      subtitles: { "de-DE": [german] },
+    }),
+  )
+  expect(plans[0]?.language).toBe("de")
+  expect(plans[0]?.metadata.subtitles.de).toEqual([german])
+})
+
+test("translation is a single delayed fallback only when no native DE/EN track exists", () => {
+  const plans = selectCaptionTracks(
+    captionMetadataSchema.parse({
+      id: "example",
+      automatic_captions: {
+        "es-orig": [
+          { ...native, url: "https://www.youtube.com/api/timedtext?lang=es" },
+        ],
+        en: [translated],
+      },
+    }),
+  )
+  expect(plans).toHaveLength(1)
+  expect(plans[0]?.translated).toBe(true)
+  expect(plans[0]?.language).toBe("en")
+})
+
+test("missing language support is distinct from an empty metadata collection", () => {
+  const metadata = captionMetadataSchema.parse({
+    id: "example",
+    automatic_captions: { "es-orig": [native] },
+  })
+  expect(selectCaptionTracks(metadata)).toHaveLength(0)
+  expect(Object.keys(metadata.automatic_captions)).toHaveLength(1)
+  expect(captionMetadataSchema.safeParse({ subtitles: [] }).success).toBe(false)
+})
+
+test("429 diagnostics take priority over a generic subtitle failure or absence message", () => {
+  const failure = classifyCaptionFailure(
+    "Unable to download video subtitles: HTTP Error 429: Too Many Requests",
+  )
+  expect(failure.code).toBe("rate_limited")
+  expect(isTerminalCaptionError(JSON.stringify(failure))).toBe(false)
+})
+
+test("structured errors preserve codes, redact signed URLs, and do not trust legacy text as absence", () => {
+  const failure = captionFailure(
+    "network_error",
+    "Connection interrupted",
+    "https://example.com/signed?secret=token failed",
+  )
+  expect(failure.diagnostic).not.toContain("secret")
+  expect(parseCaptionError(JSON.stringify(failure))?.code).toBe("network_error")
+  expect(isTerminalCaptionError("unable to download video subtitles")).toBe(
+    false,
+  )
+  expect(parseCaptionError("{broken")).toBeNull()
+  expect(
+    isTerminalCaptionError(
+      JSON.stringify(captionFailure("no_captions", "No tracks")),
+    ),
+  ).toBe(true)
+})
+
+test("blank cues and repeated ASR artifacts are not accepted as usable speech", () => {
+  expect(hasUsableCaptionText("")).toBe(false)
+  expect(hasUsableCaptionText("W W")).toBe(false)
+  expect(hasUsableCaptionText("Allah Allah Allah")).toBe(false)
+  expect(
+    hasUsableCaptionText("A real tutorial explains the deployment procedure."),
+  ).toBe(true)
+  expect(
+    hasUsableCaptionText("Ein Tutorial erklärt die korrekte Einrichtung."),
+  ).toBe(true)
+})

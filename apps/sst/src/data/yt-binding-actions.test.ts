@@ -5,6 +5,7 @@ import { mock } from "bun:test"
 mock.module("@repo/yt-notes-scripts/db", () => ({ prisma: {} }))
 mock.module("./prisma", () => ({ prisma: {} }))
 mock.module("@tanstack/react-start", () => ({
+  createServerOnlyFn: (fn: unknown) => fn,
   createServerFn: () => ({
     inputValidator: () => ({ handler: () => ({}) }),
   }),
@@ -22,7 +23,7 @@ test("formatMissingTranscriptMessage maps known caption absence", () => {
     formatMissingTranscriptMessage(
       "no subtitles available for languages requested",
     ),
-  ).toBe("Für dieses Video sind keine YouTube-Untertitel (de/en) verfügbar.")
+  ).toContain("bisherigen Prüfung")
 })
 
 test("formatMissingTranscriptMessage falls back for unknown / empty error", () => {
@@ -32,6 +33,41 @@ test("formatMissingTranscriptMessage falls back for unknown / empty error", () =
   expect(formatMissingTranscriptMessage(null)).toBe(
     "Untertitel konnten nicht geladen werden (kein Transcript-Text).",
   )
+})
+
+test("rate limits are shown as temporary failures without exposing raw diagnostics", () => {
+  const message = formatMissingTranscriptMessage(
+    JSON.stringify({
+      kind: "youtube_caption_error",
+      code: "rate_limited",
+      message: "HTTP 429",
+      diagnostic: "secret signed URL",
+    }),
+  )
+  expect(message).toContain("vorübergehend")
+  expect(message).not.toContain("secret")
+  expect(message).not.toContain("keine YouTube-Untertitel")
+})
+
+test("empty speech and confirmed caption absence have different messages", () => {
+  expect(
+    formatMissingTranscriptMessage(
+      JSON.stringify({
+        kind: "youtube_caption_error",
+        code: "insufficient_captions",
+        message: "Empty",
+      }),
+    ),
+  ).toContain("zu wenig")
+  expect(
+    formatMissingTranscriptMessage(
+      JSON.stringify({
+        kind: "youtube_caption_error",
+        code: "no_captions",
+        message: "None",
+      }),
+    ),
+  ).toContain("derzeit keine Untertitel")
 })
 
 test("appendToNotizenSection hängt an existierende Sektion an (Pass-5-Layout mit ---)", () => {
