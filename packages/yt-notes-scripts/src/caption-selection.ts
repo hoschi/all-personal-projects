@@ -21,6 +21,26 @@ export interface CaptionSelection {
   metadata: CaptionMetadata
 }
 
+export function captionSessionArgs(
+  cookieFile: string,
+  browserCookies = false,
+): string[] {
+  return [
+    "--cookies",
+    cookieFile,
+    ...(browserCookies ? ["--cookies-from-browser=chrome"] : []),
+  ]
+}
+
+/** A failed cached download must not re-extract the page and replace our selected tracks. */
+export function captionDownloadMetadata(
+  metadata: CaptionMetadata,
+): CaptionMetadata {
+  const selected = { ...metadata }
+  delete selected.webpage_url
+  return selected
+}
+
 export function normalizeCaptionLanguage(value: string): string {
   return value
     .replace(/-orig$/, "")

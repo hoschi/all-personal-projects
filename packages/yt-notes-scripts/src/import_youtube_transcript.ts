@@ -25,6 +25,8 @@ import {
   selectCaptionTracks,
   hasUsableCaptionText,
   tryCaptionSelections,
+  captionDownloadMetadata,
+  captionSessionArgs,
 } from "./caption-selection"
 
 const YT_DLP_BASE = [
@@ -55,7 +57,11 @@ async function runYtDlp(args: string[], workdir: string, cookies: boolean) {
         "yt-dlp",
         [
           ...YT_DLP_BASE,
-          ...(cookies ? ["--cookies-from-browser=chrome"] : []),
+          // Preserve the anonymous visitor session across metadata and cached-caption processes.
+          ...captionSessionArgs(
+            join(workdir, "visitor-session.cookies"),
+            cookies,
+          ),
           ...args,
         ],
         { cwd: workdir },
@@ -213,11 +219,16 @@ export async function processTranscript(
     }>(plans, async (plan, index) => {
       const destination = join(workdir, `attempt-${index}`)
       const infoFile = join(workdir, `metadata-${index}.json`)
-      await writeFile(infoFile, JSON.stringify(plan.metadata))
+      await writeFile(
+        infoFile,
+        JSON.stringify(captionDownloadMetadata(plan.metadata)),
+      )
       const result = await runYtDlp(
         [
           "--load-info-json",
           infoFile,
+          // Keep the concrete subtitle warning instead of an opaque DownloadError.
+          "--ignore-errors",
           "--write-auto-subs",
           "--write-sub",
           "--sub-format",
