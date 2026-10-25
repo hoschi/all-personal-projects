@@ -4,6 +4,7 @@ import {
   selectCaptionTracks,
   hasUsableCaptionText,
   tryCaptionSelections,
+  captionMetadataFailure,
 } from "./caption-selection"
 import {
   captionFailure,
@@ -187,4 +188,105 @@ test("blank cues and repeated ASR artifacts are not accepted as usable speech", 
   expect(
     hasUsableCaptionText("Ein Tutorial erklärt die korrekte Einrichtung."),
   ).toBe(true)
+})
+
+test.each([
+  "WARNING: [youtube] Private video. If the owner has granted you access, please sign in.",
+  "WARNING: [youtube] Private video.",
+  "WARNING: [youtube] Join this channel to get access to members-only content.",
+  "WARNING: [youtube] Sign in to confirm your age.",
+])(
+  "successful metadata with an access warning stays retryable: %s",
+  (diagnostic) => {
+    const metadata = captionMetadataSchema.parse({
+      id: "example",
+      title: "Video title",
+    })
+    const failure = captionMetadataFailure(metadata, diagnostic)
+    expect(failure?.code).toBe("authentication_required")
+    expect(isTerminalCaptionError(JSON.stringify(failure))).toBe(false)
+  },
+)
+
+test.each(["private", "needs_auth", "premium_only", "subscriber_only"])(
+  "restricted availability cannot establish caption absence without warnings: %s",
+  (availability) => {
+    const metadata = captionMetadataSchema.parse({
+      id: "example",
+      title: "Video title",
+      availability,
+    })
+    expect(captionMetadataFailure(metadata, "")?.code).toBe(
+      "authentication_required",
+    )
+  },
+)
+
+test("removed and region-blocked videos keep an unavailability reason", () => {
+  const metadata = captionMetadataSchema.parse({
+    id: "example",
+    title: "Video title",
+  })
+  for (const diagnostic of [
+    "WARNING: Video has been removed",
+    "WARNING: Video is not available in your country",
+  ]) {
+    expect(captionMetadataFailure(metadata, diagnostic)?.code).toBe(
+      "unavailable",
+    )
+  }
+})
+
+test("empty tracks with any unresolved warning do not establish absence", () => {
+  const metadata = captionMetadataSchema.parse({
+    id: "example",
+    title: "Video title",
+  })
+  for (const diagnostic of [
+    "WARNING: No title found in player responses",
+    "WARNING: No video formats found!",
+    "WARNING: Missing subtitles languages because a PO token was not provided.",
+  ]) {
+    expect(captionMetadataFailure(metadata, diagnostic)?.code).toBe(
+      "extractor_error",
+    )
+  }
+})
+
+test("placeholder or untitled metadata does not establish caption absence", () => {
+  for (const title of [undefined, "", "youtube video #example"]) {
+    expect(
+      captionMetadataFailure(
+        captionMetadataSchema.parse({ id: "example", title }),
+        "",
+      )?.code,
+    ).toBe("extractor_error")
+  }
+})
+
+test("complete warning-free metadata can establish absence or unsupported language", () => {
+  const metadata = captionMetadataSchema.parse({
+    id: "example",
+    title: "Video title",
+  })
+  expect(captionMetadataFailure(metadata, "")?.code).toBe("no_captions")
+  expect(
+    captionMetadataFailure({ ...metadata, subtitles: { fr: [native] } }, "")
+      ?.code,
+  ).toBe("unsupported_language")
+})
+
+test("available native captions remain usable despite missing media formats", () => {
+  const metadata = captionMetadataSchema.parse({
+    id: "example",
+    title: "Video title",
+    automatic_captions: { "en-orig": [native] },
+  })
+  expect(
+    captionMetadataFailure(metadata, "WARNING: No video formats found!"),
+  ).toBeNull()
+  expect(
+    captionMetadataFailure(metadata, "WARNING: Sign in to confirm your age.")
+      ?.code,
+  ).toBe("authentication_required")
 })

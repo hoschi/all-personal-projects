@@ -27,6 +27,7 @@ import {
   tryCaptionSelections,
   captionDownloadMetadata,
   captionSessionArgs,
+  captionMetadataFailure,
 } from "./caption-selection"
 
 const YT_DLP_BASE = [
@@ -183,35 +184,9 @@ export async function processTranscript(
         ),
       )
     const metadata = parsed.data
+    const metadataFailure = captionMetadataFailure(metadata, diagnostic)
+    if (metadataFailure) return await persistFailure(videoId, metadataFailure)
     const plans = selectCaptionTracks(metadata)
-    if (plans.length === 0) {
-      if (
-        /PO [Tt]oken|missing subtitles languages|challenge|No supported JavaScript runtime|Unable to extract|WARNING:.*(?:failed|error)/i.test(
-          diagnostic,
-        )
-      )
-        return await persistFailure(
-          videoId,
-          captionFailure(
-            "extractor_error",
-            "Caption extraction was incomplete; absence is not verified.",
-            diagnostic,
-          ),
-        )
-      const anyTracks =
-        Object.keys(metadata.subtitles).length +
-          Object.keys(metadata.automatic_captions).length >
-        0
-      return await persistFailure(
-        videoId,
-        captionFailure(
-          anyTracks ? "unsupported_language" : "no_captions",
-          anyTracks
-            ? "No supported DE/EN caption track was exposed."
-            : "YouTube exposed no caption tracks for this video.",
-        ),
-      )
-    }
     const download = await tryCaptionSelections<{
       content: string
       plain: string

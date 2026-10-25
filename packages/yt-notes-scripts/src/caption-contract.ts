@@ -72,7 +72,7 @@ export function classifyCaptionFailure(output: string): CaptionError {
       output,
     )
   if (
-    /Sign in|login required|members.only|age.restricted|confirm your age/i.test(
+    /Sign in|login required|members.only|join this channel|age.restricted|confirm your age|private video|video is private/i.test(
       output,
     )
   )
@@ -82,7 +82,7 @@ export function classifyCaptionFailure(output: string): CaptionError {
       output,
     )
   if (
-    /private video|video is private|video unavailable|has been removed|not available in your country/i.test(
+    /video unavailable|has been removed|not available in your country/i.test(
       output,
     )
   )

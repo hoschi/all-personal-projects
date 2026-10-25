@@ -34,7 +34,7 @@ const CAPTION_MESSAGES: Record<CaptionErrorCode, string> = {
   rate_limited:
     "YouTube hat den Untertitel-Download vorübergehend begrenzt (429). Bitte später erneut versuchen; die Untertitel gelten nicht als fehlend.",
   authentication_required:
-    "YouTube verlangt für diese Untertitel eine Anmeldung. Ein angemeldeter Abruf muss separat eingerichtet werden.",
+    "YouTube verlangt für dieses Video eine Anmeldung oder eine Zugriffsberechtigung (z. B. bei privaten Videos, Altersbeschränkung oder Mitgliederinhalten). Ob Untertitel vorhanden sind, konnte nicht geprüft werden.",
   unavailable:
     "Das Video ist für den aktuellen Zugriff nicht verfügbar (z. B. privat, gelöscht oder regional gesperrt).",
   network_error:

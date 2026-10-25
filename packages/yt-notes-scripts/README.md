@@ -495,6 +495,8 @@ Metadata extraction and cached-caption downloads share a temporary anonymous vis
 
 Failures persist a structured `youtube_caption_error` in `transcript.error`, distinguishing verified absence, unsupported language, insufficient speech, rate limits, authentication, unavailable videos, network errors and extractor/setup failures. Signed URLs are redacted. Only verified terminal outcomes become `transcript_missing`; transient errors remain `transcript_error_upstream`. Recovered missing/upstream records without an audited output return to `pending`; successful existing enrichments and model-failure states are preserved.
 
+Metadata exit 0 alone does not verify access: `--ignore-no-formats-error` can return placeholder metadata for private, members-only or age-restricted videos. Access diagnostics and restricted availability are classified before caption selection, including on successful exits. Empty tracks with unresolved warnings or placeholder titles remain extraction errors. Native caption tracks can still be downloaded when only media formats are unavailable.
+
 The default import includes never-attempted videos and nonterminal failed downloads. `--retry-failed` selects only nonterminal persisted errors; `--recheck-missing` explicitly rechecks all historical missing/upstream/error markers, including terminal results. The classification filter is optional and defaults to all classes for caption retrieval; model enrichment still supports only arbeit.
 
 ```bash

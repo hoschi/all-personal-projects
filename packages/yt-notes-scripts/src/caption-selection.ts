@@ -1,6 +1,7 @@
 import { z } from "zod"
 import {
   captionFailure,
+  classifyCaptionFailure,
   isTerminalCaptionError,
   type CaptionError,
 } from "./caption-contract"
@@ -105,6 +106,51 @@ export function selectCaptionTracks(
 export type CaptionAttempt<T> =
   | { ok: true; value: T }
   | { ok: false; error: CaptionError }
+
+/** Metadata can exit successfully even when YouTube only returned an access warning. */
+export function captionMetadataFailure(
+  metadata: CaptionMetadata,
+  diagnostic: string,
+): CaptionError | null {
+  if (diagnostic.trim()) {
+    const failure = classifyCaptionFailure(diagnostic)
+    if (failure.code !== "extractor_error") return failure
+  }
+  if (
+    ["private", "needs_auth", "premium_only", "subscriber_only"].includes(
+      typeof metadata.availability === "string" ? metadata.availability : "",
+    )
+  )
+    return captionFailure(
+      "authentication_required",
+      "YouTube requires an authenticated session for this video.",
+      diagnostic,
+    )
+  if (selectCaptionTracks(metadata).length > 0) return null
+  if (
+    /WARNING:|ERROR:|PO [Tt]oken|missing subtitles languages|challenge|Unable to extract/i.test(
+      diagnostic,
+    ) ||
+    typeof metadata.title !== "string" ||
+    !metadata.title.trim() ||
+    /^youtube video #/i.test(metadata.title)
+  )
+    return captionFailure(
+      "extractor_error",
+      "Caption extraction was incomplete; absence is not verified.",
+      diagnostic,
+    )
+  const anyTracks =
+    Object.keys(metadata.subtitles).length +
+      Object.keys(metadata.automatic_captions).length >
+    0
+  return captionFailure(
+    anyTracks ? "unsupported_language" : "no_captions",
+    anyTracks
+      ? "No supported DE/EN caption track was exposed."
+      : "YouTube exposed no caption tracks for this video.",
+  )
+}
 
 /** A failed request cannot be erased by a later empty file; usable partial success still wins. */
 export async function tryCaptionSelections<T>(
