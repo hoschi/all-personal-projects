@@ -45,7 +45,7 @@ gibt dem Hauptkontext Synthese-fähige Daten zurück.
 ## Wann NICHT nutzen
 
 - **Discovery** ("welche Videos gibt es zu RAG?"): nutze deinen OHS-Wrapper
-  (`<your-ohs-wrapper>/ohs-search-merged.sh --vault-type arbeit "RAG"`).
+  (`<your-ohs-wrapper>/ohs-search-merged.sh --vault-type arbeit --text "RAG"`).
 - **Mehrere Videos parallel vergleichen**: spawne Sub-Agents pro Video statt
   mehrere `yt-lookup`-Aufrufe in denselben Kontext zu drücken.
 - **Web-YouTube-Daten** (Comments, Likes, Channel-Statistiken): die Pipeline
