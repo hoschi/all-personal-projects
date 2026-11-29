@@ -497,7 +497,7 @@ Failures persist a structured `youtube_caption_error` in `transcript.error`, dis
 
 Metadata exit 0 alone does not verify access: `--ignore-no-formats-error` can return placeholder metadata for private, members-only or age-restricted videos. Access diagnostics and restricted availability are classified before caption selection, including on successful exits. Empty tracks with unresolved warnings or placeholder titles remain extraction errors. Native caption tracks can still be downloaded when only media formats are unavailable.
 
-The default import includes never-attempted videos and nonterminal failed downloads. `--retry-failed` selects only nonterminal persisted errors; `--recheck-missing` explicitly rechecks all historical missing/upstream/error markers, including terminal results. The classification filter is optional and defaults to all classes for caption retrieval; model enrichment still supports only arbeit.
+The default import includes never-attempted videos and nonterminal failed downloads. Account-bound failures (members-only, private, age-gated or restricted availability) are skipped without `--with-chrome-cookies` and do not set exit code 3, because a cookieless retry repeats the same result; they wait for the manual cookie pass. Bot-protection sign-in prompts stay retryable without cookies. `--retry-failed` selects only nonterminal persisted errors; `--recheck-missing` explicitly rechecks all historical missing/upstream/error markers, including terminal results. The classification filter is optional and defaults to all classes for caption retrieval; model enrichment still supports only arbeit.
 
 ```bash
 bun run src/import_youtube_transcript.ts --classification arbeit --limit 20

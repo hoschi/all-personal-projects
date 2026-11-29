@@ -45,6 +45,29 @@ export function isTerminalCaptionError(error: string): boolean {
   )
 }
 
+// Restrictions bound to a signed-in account: members-only, private, age-gated or restricted availability.
+// Bot protection ("Please sign in. This helps protect our community") is not listed; it can clear without cookies.
+const ACCOUNT_BOUND_ACCESS =
+  /members.only|join this channel|private video|video is private|confirm your age|age.restricted|^availability: (?:private|needs_auth|premium_only|subscriber_only)$/im
+
+/** Only a cookie session can resolve this failure; a cookieless retry repeats the same result. */
+export function requiresAccountSession(error: string): boolean {
+  const parsed = parseCaptionError(error)
+  return (
+    parsed?.code === "authentication_required" &&
+    ACCOUNT_BOUND_ACCESS.test(parsed.diagnostic ?? "")
+  )
+}
+
+/** Whether a persisted failure is worth another attempt in a session with or without cookies. */
+export function isRetryableCaptionError(
+  error: string,
+  session: { withCookies: boolean },
+): boolean {
+  if (isTerminalCaptionError(error)) return false
+  return session.withCookies || !requiresAccountSession(error)
+}
+
 export function captionFailure(
   code: CaptionErrorCode,
   message: string,

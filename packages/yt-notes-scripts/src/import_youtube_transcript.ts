@@ -17,6 +17,7 @@ import { now } from "./utils/time"
 import {
   captionFailure,
   classifyCaptionFailure,
+  isRetryableCaptionError,
   isTerminalCaptionError,
   type CaptionError,
 } from "./caption-contract"
@@ -365,7 +366,9 @@ const program = new Command()
               (row) =>
                 opts.recheckMissing ||
                 !row.transcript?.error ||
-                !isTerminalCaptionError(row.transcript.error),
+                isRetryableCaptionError(row.transcript.error, {
+                  withCookies: opts.withChromeCookies,
+                }),
             )
             .map((row) => row.youtubeId)
         }
@@ -389,7 +392,13 @@ const program = new Command()
           if (result.ok) succeeded++
           else {
             failed++
-            if (!result.terminal) {
+            // A cookieless run parks account-bound failures for the cookie pass; they do not fail the run.
+            if (
+              !result.reason ||
+              isRetryableCaptionError(result.reason, {
+                withCookies: opts.withChromeCookies,
+              })
+            ) {
               process.exitCode = 3
               if (result.code !== "authentication_required") break
             }

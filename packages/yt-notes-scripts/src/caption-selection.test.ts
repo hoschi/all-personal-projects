@@ -9,8 +9,10 @@ import {
 import {
   captionFailure,
   classifyCaptionFailure,
+  isRetryableCaptionError,
   isTerminalCaptionError,
   parseCaptionError,
+  requiresAccountSession,
 } from "./caption-contract"
 
 const native = {
@@ -289,4 +291,55 @@ test("available native captions remain usable despite missing media formats", ()
     captionMetadataFailure(metadata, "WARNING: Sign in to confirm your age.")
       ?.code,
   ).toBe("authentication_required")
+})
+
+// Diagnostics as yt-dlp wrote them into transcript.error (production rows, 2026-11).
+const accountBoundDiagnostics = [
+  "WARNING: [youtube] Join this channel to get access to members-only content like this video, and other exclusive perks.\nWARNING: No video formats found!\nWARNING: Requested format is not available\n",
+  "WARNING: [youtube] Private video. If the owner of this video has granted you access, please sign in. Use --cookies-from-browser or --cookies for the authentication.\nWARNING: No video formats found!\n",
+  "WARNING: [youtube] Sign in to confirm your age. This video may be inappropriate for some users. Use --cookies-from-browser or --cookies for the authentication.\nWARNING: No video formats found!\n",
+]
+
+test.each(accountBoundDiagnostics)(
+  "account-bound access waits for the cookie pass instead of the cookieless run: %s",
+  (diagnostic) => {
+    const failure = JSON.stringify(classifyCaptionFailure(diagnostic))
+    expect(isTerminalCaptionError(failure)).toBe(false)
+    expect(requiresAccountSession(failure)).toBe(true)
+    expect(isRetryableCaptionError(failure, { withCookies: false })).toBe(false)
+    expect(isRetryableCaptionError(failure, { withCookies: true })).toBe(true)
+  },
+)
+
+test.each([
+  "WARNING: [youtube] Please sign in. This helps protect our community. Use --cookies-from-browser or --cookies for the authentication.",
+  "ERROR: [youtube] Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication.",
+])("bot protection stays retryable without cookies: %s", (diagnostic) => {
+  const failure = JSON.stringify(classifyCaptionFailure(diagnostic))
+  expect(parseCaptionError(failure)?.code).toBe("authentication_required")
+  expect(requiresAccountSession(failure)).toBe(false)
+  expect(isRetryableCaptionError(failure, { withCookies: false })).toBe(true)
+})
+
+test.each(["private", "needs_auth", "premium_only", "subscriber_only"])(
+  "restricted availability without a warning is account-bound: %s",
+  (availability) => {
+    const metadata = captionMetadataSchema.parse({
+      id: "example",
+      title: "Video title",
+      availability,
+    })
+    const failure = JSON.stringify(captionMetadataFailure(metadata, ""))
+    expect(requiresAccountSession(failure)).toBe(true)
+    expect(isRetryableCaptionError(failure, { withCookies: false })).toBe(false)
+  },
+)
+
+test("terminal and transient failures keep their retry decision in both sessions", () => {
+  const terminal = JSON.stringify(captionFailure("no_captions", "No tracks"))
+  const transient = JSON.stringify(captionFailure("network_error", "Timeout"))
+  for (const withCookies of [false, true]) {
+    expect(isRetryableCaptionError(terminal, { withCookies })).toBe(false)
+    expect(isRetryableCaptionError(transient, { withCookies })).toBe(true)
+  }
 })

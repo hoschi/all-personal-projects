@@ -124,7 +124,10 @@ export function captionMetadataFailure(
     return captionFailure(
       "authentication_required",
       "YouTube requires an authenticated session for this video.",
-      diagnostic,
+      // Record the availability so the retry decision does not depend on a warning text.
+      [diagnostic.trim(), `availability: ${metadata.availability}`]
+        .filter(Boolean)
+        .join("\n"),
     )
   if (selectCaptionTracks(metadata).length > 0) return null
   if (
