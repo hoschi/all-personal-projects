@@ -2,7 +2,7 @@ import { Command } from "commander"
 import { prisma, USER_KB_VAULT_NAME } from "./db"
 import { planMove, type PlanResult } from "./utils/relocator-planner"
 import * as fs from "fs"
-import { execFileSync } from "child_process"
+import { execFileSyncHardTimeout } from "./utils/exec-hard-timeout"
 import { confirm } from "@inquirer/prompts"
 import * as path from "path"
 import {
@@ -64,10 +64,10 @@ const runSanity = async (): Promise<{
 
   // obsidian CLI Smoke
   try {
-    execFileSync(
+    execFileSyncHardTimeout(
       "obsidian",
       [`vault=${sharedVaultName}`, "search", "query=youtube", "limit=1"],
-      { stdio: "pipe", timeout: 30_000 },
+      30_000,
     )
   } catch {
     console.error(
@@ -396,7 +396,7 @@ const runLive = async (
       `to=${targetVaultRelative}`,
     ]
     try {
-      execFileSync("obsidian", obsidianArgs, { stdio: "pipe", timeout: 30_000 })
+      execFileSyncHardTimeout("obsidian", obsidianArgs, 30_000)
     } catch (err) {
       console.error(
         `\nFATAL: obsidian move failed for ${sourceVaultRelative} → ${targetVaultRelative}.\n` +
