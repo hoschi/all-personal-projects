@@ -31,6 +31,8 @@ const CAPTION_MESSAGES: Record<CaptionErrorCode, string> = {
     "Untertitel sind vorhanden, aber nicht in einer unterstützten Sprache (Deutsch/Englisch).",
   insufficient_captions:
     "Untertitel sind vorhanden, enthalten aber zu wenig erkennbaren Sprachtext für die Verarbeitung.",
+  no_speech:
+    "Das Video enthält keine Sprache, die Untertitel bestehen nur aus Hinweisen wie [Musik].",
   rate_limited:
     "YouTube hat den Untertitel-Download vorübergehend begrenzt (429). Bitte später erneut versuchen; die Untertitel gelten nicht als fehlend.",
   authentication_required:

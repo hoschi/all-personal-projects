@@ -29,6 +29,7 @@ import {
   captionDownloadMetadata,
   captionSessionArgs,
   captionMetadataFailure,
+  unusableCaptionFailure,
 } from "./caption-selection"
 
 const YT_DLP_BASE = [
@@ -222,20 +223,21 @@ export async function processTranscript(
         (name) =>
           name.startsWith(`attempt-${index}.`) && /\.(vtt|srt)$/.test(name),
       )
+      const unusableContent: string[] = []
       for (const file of files) {
         const content = await readFile(join(workdir, file), "utf8")
         const plain = toPlainText(content)
-        if (!hasUsableCaptionText(plain)) continue
+        if (!hasUsableCaptionText(plain)) {
+          unusableContent.push(content)
+          continue
+        }
         return { ok: true, value: { content, plain, language: plan.language } }
       }
       return {
         ok: false,
         error:
           files.length > 0
-            ? captionFailure(
-                "insufficient_captions",
-                "Caption files contain fewer than three distinct recognizable words.",
-              )
+            ? unusableCaptionFailure(unusableContent.join("\n"))
             : classifyCaptionFailure(result.stderr || result.stdout),
       }
     })

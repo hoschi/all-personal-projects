@@ -4,6 +4,7 @@ export const CAPTION_ERROR_CODES = [
   "no_captions",
   "unsupported_language",
   "insufficient_captions",
+  "no_speech",
   "rate_limited",
   "authentication_required",
   "unavailable",
@@ -41,6 +42,7 @@ export function isTerminalCaptionError(error: string): boolean {
     code === "no_captions" ||
     code === "unsupported_language" ||
     code === "insufficient_captions" ||
+    code === "no_speech" ||
     code === "unavailable"
   )
 }

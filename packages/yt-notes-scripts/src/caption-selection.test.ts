@@ -5,7 +5,9 @@ import {
   hasUsableCaptionText,
   tryCaptionSelections,
   captionMetadataFailure,
+  unusableCaptionFailure,
 } from "./caption-selection"
+import { toPlainText } from "./subtitle-processors"
 import {
   captionFailure,
   classifyCaptionFailure,
@@ -342,4 +344,84 @@ test("terminal and transient failures keep their retry decision in both sessions
     expect(isRetryableCaptionError(terminal, { withCookies })).toBe(false)
     expect(isRetryableCaptionError(transient, { withCookies })).toBe(true)
   }
+})
+
+// Automatic English track of UTubvRLX2j4 (music-only product demo), shortened.
+const MUSIC_ONLY_VTT = `WEBVTT
+Kind: captions
+Language: en
+
+00:00:13.755 --> 00:00:21.605 align:start position:0%
+ 
+[music]
+
+00:00:21.605 --> 00:00:21.615 align:start position:0%
+ 
+ 
+
+00:00:50.200 --> 00:00:56.975 align:start position:0%
+ 
+&gt;&gt; Mmm.
+
+00:00:56.985 --> 00:01:10.730 align:start position:0%
+ 
+&gt;&gt; [music]
+`
+
+test("a track with only sound markers is classified as no speech", () => {
+  expect(hasUsableCaptionText(toPlainText(MUSIC_ONLY_VTT))).toBe(false)
+  const failure = unusableCaptionFailure(MUSIC_ONLY_VTT)
+  expect(failure.code).toBe("no_speech")
+  expect(isTerminalCaptionError(JSON.stringify(failure))).toBe(true)
+})
+
+test("a short track without sound markers stays insufficient captions", () => {
+  expect(unusableCaptionFailure("W W").code).toBe("insufficient_captions")
+  expect(unusableCaptionFailure("").code).toBe("insufficient_captions")
+})
+
+test("a no-speech original skips the translated fallback of the same audio", async () => {
+  const plans = selectCaptionTracks(
+    captionMetadataSchema.parse({
+      id: "example",
+      automatic_captions: { en: [translated], "en-orig": [native] },
+    }),
+  )
+  const attempted: boolean[] = []
+  const result = await tryCaptionSelections(plans, async (plan) => {
+    attempted.push(plan.translated)
+    return plan.translated
+      ? {
+          ok: false,
+          error: captionFailure("rate_limited", "Translated request rejected"),
+        }
+      : {
+          ok: false,
+          error: unusableCaptionFailure(MUSIC_ONLY_VTT),
+        }
+  })
+  expect(attempted).toEqual([false])
+  expect(result.ok).toBe(false)
+  if (!result.ok) expect(result.error.code).toBe("no_speech")
+})
+
+test("a retryable native failure still outranks a no-speech track", async () => {
+  const plans = selectCaptionTracks(
+    captionMetadataSchema.parse({
+      id: "example",
+      subtitles: {
+        de: [{ ...native, url: native.url + "&track=de" }],
+        en: [native],
+      },
+    }),
+  )
+  const result = await tryCaptionSelections(plans, async (_plan, index) => ({
+    ok: false,
+    error:
+      index === 0
+        ? captionFailure("network_error", "Interrupted")
+        : unusableCaptionFailure("[music]"),
+  }))
+  expect(result.ok).toBe(false)
+  if (!result.ok) expect(result.error.code).toBe("network_error")
 })

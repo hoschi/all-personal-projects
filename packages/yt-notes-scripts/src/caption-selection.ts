@@ -164,11 +164,15 @@ export async function tryCaptionSelections<T>(
   ) => Promise<CaptionAttempt<T>>,
 ): Promise<CaptionAttempt<T>> {
   let retryable: CaptionError | undefined
+  let noSpeech: CaptionError | undefined
   let last: CaptionError | undefined
   for (const [index, plan] of plans.entries()) {
+    // A translation is derived from the same audio; it cannot add speech the original lacks.
+    if (plan.translated && noSpeech) continue
     const result = await attempt(plan, index)
     if (result.ok) return result
     last = result.error
+    if (result.error.code === "no_speech") noSpeech ??= result.error
     if (!isTerminalCaptionError(JSON.stringify(result.error)))
       retryable ??= result.error
     if (result.error.code === "rate_limited") return result
@@ -177,6 +181,7 @@ export async function tryCaptionSelections<T>(
     ok: false,
     error:
       retryable ??
+      noSpeech ??
       last ??
       captionFailure("extractor_error", "No caption track was attempted."),
   }
@@ -186,4 +191,23 @@ export async function tryCaptionSelections<T>(
 export function hasUsableCaptionText(plain: string): boolean {
   const words = plain.toLowerCase().match(/\p{L}[\p{L}\p{N}'’-]+/gu) ?? []
   return new Set(words).size >= 3
+}
+
+const SOUND_MARKER = /\[[^\]]*\]/
+
+/**
+ * Classifies a caption file whose plain text is not usable. Reads the raw file,
+ * because plain-text conversion drops sound markers such as "[music]"; their
+ * presence means the audio carries no speech.
+ */
+export function unusableCaptionFailure(rawCaptions: string): CaptionError {
+  return SOUND_MARKER.test(rawCaptions)
+    ? captionFailure(
+        "no_speech",
+        "The caption track contains only sound markers such as [music]; the video has no speech.",
+      )
+    : captionFailure(
+        "insufficient_captions",
+        "Caption files contain fewer than three distinct recognizable words.",
+      )
 }
