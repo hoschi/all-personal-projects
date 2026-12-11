@@ -1737,17 +1737,21 @@ function RouteComponent() {
                       </button>
                     )}
                   {activeTab && activeTab.youtubeId !== null && (
-                    <span
-                      className="rounded-md border border-border bg-muted px-3 py-2 text-sm font-medium text-muted-foreground"
+                    // A plain youtube.com link: mobile systems hand it to the YouTube app.
+                    <a
+                      href={`https://www.youtube.com/watch?v=${activeTab.youtubeId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-md border border-border bg-background px-3 py-2 text-sm font-medium hover:bg-accent"
                       title={activeTab.ytDisplayTitle ?? activeTab.youtubeId}
-                      aria-label={`Tab gebunden an YouTube-Video ${activeTab.ytDisplayTitle ?? activeTab.youtubeId}`}
+                      aria-label={`YouTube-Video ${activeTab.ytDisplayTitle ?? activeTab.youtubeId} in neuem Tab öffnen`}
                     >
                       🎬{" "}
                       {truncateTitle(
                         activeTab.ytDisplayTitle ?? activeTab.youtubeId,
                         10,
                       )}
-                    </span>
+                    </a>
                   )}
                 </>
               )}
