@@ -30,7 +30,7 @@ import {
   enrichVideoBackground,
   shouldSkip,
 } from "./enrich-pipeline"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
 import {
   readFile as fsReadFile,
   writeFile as fsWriteFile,
@@ -62,6 +62,15 @@ function makeMockPrisma(video: any) {
       update: mock(async () => ({})),
     },
   } as any
+}
+
+// The link check indexes every file in the folder ABOVE the vault. A vault
+// directly in `tmpdir()` makes it walk everything other programs left there.
+function scratchVault(prefix: string): { root: string; vault: string } {
+  const root = mkdtempSync(join(tmpdir(), prefix))
+  const vault = join(root, "vault")
+  mkdirSync(vault)
+  return { root, vault }
 }
 
 function makeMockVideo(overrides: any = {}) {
@@ -728,7 +737,7 @@ describe("enrichVideoBackground", () => {
   test("Stub-Write setzt youtube_id ins Frontmatter", async () => {
     // Echtes tempdir (kein git-Repo) → commitFile failt non-fatal,
     // Mock von node:fs/promises würde globale Test-Suite stören.
-    const tmp = mkdtempSync(join(tmpdir(), "enrich-fm-test-"))
+    const { root, vault: tmp } = scratchVault("enrich-fm-test-")
     try {
       const absPath = join(tmp, "stub.md")
       await fsWriteFile(
@@ -767,12 +776,12 @@ describe("enrichVideoBackground", () => {
       const writtenContent = await fsReadFile(absPath, "utf-8")
       expect(writtenContent).toContain("youtube_id: test-yt-id-fm")
     } finally {
-      rmSync(tmp, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true })
     }
   })
 
   test("optimized mode records a failed vault commit instead of marking the video ok", async () => {
-    const tmp = mkdtempSync(join(tmpdir(), "enrich-strict-commit-"))
+    const { root, vault: tmp } = scratchVault("enrich-strict-commit-")
     try {
       const absPath = join(tmp, "stub.md")
       await fsWriteFile(absPath, "---\ntitle: Original\n---\n\nOriginal body\n")
@@ -810,7 +819,7 @@ describe("enrichVideoBackground", () => {
         }),
       )
     } finally {
-      rmSync(tmp, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true })
     }
   })
 })
@@ -918,7 +927,7 @@ test("optimized mode persists both sibling failures and propagates the unexpecte
 
 test("ownership lost during final lookup prevents the actual stub mutation", async () => {
   resetPassMocks()
-  const tmp = mkdtempSync(join(tmpdir(), "enrich-owner-loss-"))
+  const { root, vault: tmp } = scratchVault("enrich-owner-loss-")
   try {
     const absPath = join(tmp, "stub.md")
     const original = "---\ntitle: Original\n---\n\nOriginal body\n"
@@ -954,7 +963,7 @@ test("ownership lost during final lookup prevents the actual stub mutation", asy
       }),
     )
   } finally {
-    rmSync(tmp, { recursive: true, force: true })
+    rmSync(root, { recursive: true, force: true })
   }
 })
 
