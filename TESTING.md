@@ -40,9 +40,6 @@ bun test --reporter=junit --reporter-outfile=../../tmp/<task>.xml
   `src/lib/title-truncation.test.ts::<name>`, one inside it `<describe>::<name>`.
 - Work in two packages needs two reports with different names. `caselist.py`
   takes `--report` more than once.
-- The scripts `test` of `apps/sst` and `apps/mail-agent` only print that there
-  are no tests. Both have some: use `bun test`, not `bun run test`. For the same
-  reason `bun run ci` does not run them.
 - `bun test` checks no types. Before the commit run `bun run ci` in the root.
 
 ## Kinds of test, cheapest first

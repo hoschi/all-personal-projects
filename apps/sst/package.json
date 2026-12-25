@@ -8,7 +8,7 @@
     "build": "vite build",
     "start:prod": "PORT=4059 HOST=0.0.0.0 bun .output/server/index.mjs",
     "preview": "vite preview --host --port 3059 --strictPort",
-    "test": "echo 'no tests available'",
+    "test": "bun test",
     "lint": "bunx eslint .",
     "check-types": "tsc --noEmit",
     "fix": "bun run format && bunx eslint --fix .",
