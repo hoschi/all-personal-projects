@@ -27,8 +27,8 @@ From the folder of the app or package, not from the root, with the report named
 after the task. This is an app; it is the same for `packages/yt-notes-scripts`:
 
 ```sh
-mkdir -p ../../tmp
 cd apps/sst
+mkdir -p ../../tmp
 bun test --reporter=junit --reporter-outfile=../../tmp/<task>.xml
 ```
 
